@@ -1394,6 +1394,57 @@
   }
 
   function renderEmailHelper() {
+    var codeSent = false;
+
+    // Auto-send code when email verification screen loads
+    function autoSendCode() {
+      if (codeSent) return; // Only send once
+
+      // Try multiple selectors for the Send Code button
+      var sendCodeBtn = document.querySelector(
+        "button[id$='ver_but_send'], " +
+        "input[id$='ver_but_send'], " +
+        ".sendCode, " +
+        "button.sendCode, " +
+        ".verificationControlContent button, " +
+        "[data-testid='send-code'], " +
+        "button:contains('Send verification code'), " +
+        "button:contains('Send code')"
+      );
+
+      // Also try to find by text content
+      if (!sendCodeBtn) {
+        var buttons = document.querySelectorAll("button, input[type='button']");
+        for (var i = 0; i < buttons.length; i++) {
+          var btnText = (buttons[i].textContent || buttons[i].value || "").toLowerCase();
+          if (btnText.indexOf("send") >= 0 && (btnText.indexOf("code") >= 0 || btnText.indexOf("verification") >= 0)) {
+            sendCodeBtn = buttons[i];
+            break;
+          }
+        }
+      }
+
+      if (sendCodeBtn && !sendCodeBtn.disabled && sendCodeBtn.offsetParent !== null) {
+        // Check if code input exists and is empty (code not sent yet)
+        var codeInput = document.querySelector("input[id$='ver_input'], input[name*='code'], input[id*='otp'], input[id*='verification'], input[type='text']");
+        var hasCodeValue = codeInput && codeInput.value && codeInput.value.trim().length > 0;
+        
+        // If no code value and button is visible, send the code
+        if (!hasCodeValue) {
+          codeSent = true;
+          setTimeout(function() {
+            try {
+              sendCodeBtn.click();
+            } catch (e) {
+              // If click fails, try dispatchEvent
+              var evt = new MouseEvent('click', { bubbles: true, cancelable: true });
+              sendCodeBtn.dispatchEvent(evt);
+            }
+          }, 500);
+        }
+      }
+    }
+
     // Try to find the platform resend control and click it from our nicer button
     var platformResend = document.querySelector("button[id$='ver_but_resend'], input[id$='ver_but_resend'], .sendNewCode, button.sendNewCode");
     if (platformResend) {
@@ -1409,11 +1460,33 @@
       '<div class="mfa-support">'+ SUPPORT_TEXT +'</div>'
     );
 
+    // Watch for the Send Code button to appear and auto-click it
+    var api = byId("api");
+    if (api) {
+      var observer = new MutationObserver(function(mutations) {
+        autoSendCode();
+      });
+      observer.observe(api, { childList: true, subtree: true });
+    }
+
+    // Auto-send code on initial load with multiple attempts
+    autoSendCode();
+    setTimeout(autoSendCode, 300);
+    setTimeout(autoSendCode, 600);
+    setTimeout(autoSendCode, 1000);
+    setTimeout(autoSendCode, 1500);
+
     var resend = byId("mfa-resend");
     if (resend) {
       resend.addEventListener("click", function () {
+        codeSent = false; // Allow resending
         var target = document.querySelector("button[id$='ver_but_resend'], input[id$='ver_but_resend'], .sendNewCode, button.sendNewCode");
-        if (target) target.click();
+        if (target) {
+          target.click();
+        } else {
+          // If resend button not found, try to find and click send button again
+          autoSendCode();
+        }
       });
     }
 
