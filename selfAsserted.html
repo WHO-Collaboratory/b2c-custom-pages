@@ -1256,6 +1256,11 @@
 			.mfa-helper a{
 				display: inline-block;
 				margin-top: 10px;
+				color: #296ec6;
+				text-decoration: underline;
+			}
+			.mfa-helper a:hover{
+				color: #1662c7;
 			}
 			.mfa-support{
 				margin-top: 10px;
@@ -1276,6 +1281,31 @@
 				font-size: 1em;
 			}
 			.mfa-resend-btn:hover{ background-color:#1662c7; }
+			
+			/* Styling for MFA preference selection radio buttons */
+			#attributeList ul li input[type="radio"][name*="extension_mfaPreference"] {
+				width: 20px;
+				height: 20px;
+				margin-right: 10px;
+				margin-top: 2px;
+				vertical-align: top;
+			}
+			#attributeList ul li label[for*="extension_mfaPreference"] {
+				display: inline-block;
+				margin-left: 0;
+				margin-top: 0;
+				font-weight: 400;
+				cursor: pointer;
+				line-height: 1.5;
+			}
+			#attributeList ul li fieldset[for*="extension_mfaPreference"] {
+				margin-bottom: 15px;
+			}
+			#attributeList ul li fieldset[for*="extension_mfaPreference"] legend {
+				font-size: 14px;
+				font-weight: 600;
+				margin-bottom: 10px;
+			}
 		</style>
     </head>
     <body>
@@ -1345,21 +1375,74 @@
 
   function setOverrideAndSubmit(value) {
     var form = findForm();
+    if (!form) {
+      // If no form found, try to create one or find the API container
+      var api = byId("api");
+      if (api) {
+        form = api.querySelector("form");
+        if (!form) {
+          // Create a form if none exists
+          form = document.createElement("form");
+          form.method = "post";
+          api.appendChild(form);
+        }
+      }
+    }
+    
     var input = ensureHiddenOverrideInput(form);
-    if (input) input.value = value;
+    if (input) {
+      input.value = value;
+      // Also set it as a data attribute for tracking
+      input.setAttribute("data-override-value", value);
+    }
 
+    // Try to find and click the continue/verify button
     var cont = findContinueButton();
-    if (cont) {
-      cont.click();
+    if (cont && !cont.disabled) {
+      // Small delay to ensure the input is set
+      setTimeout(function() {
+        try {
+          cont.click();
+        } catch (e) {
+          // If click fails, try form submit
+          if (form && typeof form.submit === "function") {
+            form.submit();
+          }
+        }
+      }, 100);
       return;
     }
-    // fallback: submit form
-    if (form && typeof form.submit === "function") form.submit();
+    
+    // Fallback: submit form directly
+    if (form) {
+      if (typeof form.submit === "function") {
+        setTimeout(function() {
+          form.submit();
+        }, 100);
+      } else {
+        // Create a submit button and click it
+        var submitBtn = document.createElement("button");
+        submitBtn.type = "submit";
+        submitBtn.style.display = "none";
+        form.appendChild(submitBtn);
+        setTimeout(function() {
+          submitBtn.click();
+        }, 100);
+      }
+    }
   }
 
   function isTotpScreen() {
     // Your CSS references #totpQrCodeControl-picture; also QR images are in .qrCodeControlContent
-    return !!document.querySelector("#totpQrCodeControl-picture, .qrCodeControlContent, [id*='totpQrCodeControl']");
+    // Also check for QR code enrollment screen and TOTP verification screen
+    // Check for QR code, authenticator app icons, or OTP code input fields
+    var hasQrCode = !!document.querySelector("#totpQrCodeControl-picture, .qrCodeControlContent, [id*='totpQrCodeControl'], img[alt*='QR'], img[src*='qr']");
+    var hasAuthenticatorIcon = !!document.querySelector("[id*='authenticatorAppIconControl'], .googleStoreIconControlContent, .appStoreIconControlContent");
+    var hasOtpInput = !!document.querySelector("input[name*='otpCode'], input[id*='otpCode'], input[placeholder*='code'][placeholder*='authenticator']");
+    var hasQrInstruction = !!document.querySelector("text, p, div") && 
+                          (document.body.textContent || "").toLowerCase().indexOf("scan the qr code") >= 0;
+    
+    return hasQrCode || hasAuthenticatorIcon || (hasOtpInput && !isEmailOtpScreen()) || hasQrInstruction;
   }
 
   function isEmailOtpScreen() {
@@ -1388,6 +1471,14 @@
     if (link) {
       link.addEventListener("click", function (e) {
         e.preventDefault();
+        // Make OTP code field optional when switching methods
+        var otpInput = document.querySelector("input[name*='otpCode'], input[id*='otpCode']");
+        if (otpInput) {
+          otpInput.removeAttribute("required");
+          otpInput.setAttribute("data-optional", "true");
+          // Clear the value so validation is skipped
+          otpInput.value = "";
+        }
         setOverrideAndSubmit(OVERRIDE_EMAIL_VALUE);
       });
     }
@@ -1395,52 +1486,70 @@
 
   function renderEmailHelper() {
     var codeSent = false;
+    var sendAttempts = 0;
+    var maxAttempts = 10;
 
     // Auto-send code when email verification screen loads
     function autoSendCode() {
-      if (codeSent) return; // Only send once
+      if (codeSent || sendAttempts >= maxAttempts) return; // Only send once or max attempts
+      sendAttempts++;
 
-      // Try multiple selectors for the Send Code button
+      // Try multiple selectors for the Send Code button - prioritize verification control buttons
       var sendCodeBtn = document.querySelector(
+        ".verificationControlContent button[id$='ver_but_send'], " +
+        ".verificationControlContent input[id$='ver_but_send'], " +
+        ".verificationControlContent .sendCode, " +
         "button[id$='ver_but_send'], " +
         "input[id$='ver_but_send'], " +
         ".sendCode, " +
-        "button.sendCode, " +
-        ".verificationControlContent button, " +
-        "[data-testid='send-code'], " +
-        "button:contains('Send verification code'), " +
-        "button:contains('Send code')"
+        "button.sendCode"
       );
 
       // Also try to find by text content
       if (!sendCodeBtn) {
-        var buttons = document.querySelectorAll("button, input[type='button']");
+        var buttons = document.querySelectorAll("button, input[type='button'], input[type='submit']");
         for (var i = 0; i < buttons.length; i++) {
-          var btnText = (buttons[i].textContent || buttons[i].value || "").toLowerCase();
-          if (btnText.indexOf("send") >= 0 && (btnText.indexOf("code") >= 0 || btnText.indexOf("verification") >= 0)) {
+          var btnText = (buttons[i].textContent || buttons[i].value || buttons[i].getAttribute('aria-label') || "").toLowerCase();
+          if ((btnText.indexOf("send") >= 0 || btnText.indexOf("verification") >= 0) && 
+              (btnText.indexOf("code") >= 0 || btnText.indexOf("verification") >= 0) &&
+              btnText.indexOf("resend") < 0) {
             sendCodeBtn = buttons[i];
             break;
           }
         }
       }
 
+      // Check if code was already sent by looking for success message or code input with value
+      var successMsg = document.querySelector(".verificationControlContent") && 
+                       (document.querySelector(".verificationControlContent").textContent || "").toLowerCase().indexOf("sent to your inbox") >= 0;
+      var codeInput = document.querySelector("input[id$='ver_input'], input[name*='code'], input[id*='otp'], input[id*='verification']");
+      var hasCodeValue = codeInput && codeInput.value && codeInput.value.trim().length > 0;
+
+      if (successMsg || hasCodeValue) {
+        codeSent = true;
+        return;
+      }
+
       if (sendCodeBtn && !sendCodeBtn.disabled && sendCodeBtn.offsetParent !== null) {
-        // Check if code input exists and is empty (code not sent yet)
-        var codeInput = document.querySelector("input[id$='ver_input'], input[name*='code'], input[id*='otp'], input[id*='verification'], input[type='text']");
-        var hasCodeValue = codeInput && codeInput.value && codeInput.value.trim().length > 0;
-        
         // If no code value and button is visible, send the code
         if (!hasCodeValue) {
           codeSent = true;
           setTimeout(function() {
             try {
-              sendCodeBtn.click();
+              // Try multiple click methods
+              if (sendCodeBtn.click) {
+                sendCodeBtn.click();
+              } else if (sendCodeBtn.onclick) {
+                sendCodeBtn.onclick();
+              } else {
+                var evt = new MouseEvent('click', { bubbles: true, cancelable: true, view: window });
+                sendCodeBtn.dispatchEvent(evt);
+              }
             } catch (e) {
-              // If click fails, try dispatchEvent
-              var evt = new MouseEvent('click', { bubbles: true, cancelable: true });
-              sendCodeBtn.dispatchEvent(evt);
+              console.log("Error clicking send code button:", e);
+              codeSent = false; // Retry on next attempt
             }
-          }, 500);
+          }, 300);
         }
       }
     }
@@ -1464,17 +1573,20 @@
     var api = byId("api");
     if (api) {
       var observer = new MutationObserver(function(mutations) {
-        autoSendCode();
+        if (!codeSent) {
+          autoSendCode();
+        }
       });
       observer.observe(api, { childList: true, subtree: true });
     }
 
     // Auto-send code on initial load with multiple attempts
     autoSendCode();
-    setTimeout(autoSendCode, 300);
-    setTimeout(autoSendCode, 600);
-    setTimeout(autoSendCode, 1000);
-    setTimeout(autoSendCode, 1500);
+    setTimeout(function() { if (!codeSent) autoSendCode(); }, 300);
+    setTimeout(function() { if (!codeSent) autoSendCode(); }, 600);
+    setTimeout(function() { if (!codeSent) autoSendCode(); }, 1000);
+    setTimeout(function() { if (!codeSent) autoSendCode(); }, 1500);
+    setTimeout(function() { if (!codeSent) autoSendCode(); }, 2000);
 
     var resend = byId("mfa-resend");
     if (resend) {
